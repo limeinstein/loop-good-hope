@@ -1,48 +1,43 @@
-name: 전환 중 검증된 웹판을 이전 주소에도 임시 게시
-
+name: 기존 웹 주소의 비로그인 접속 점검
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  actions: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
+permissions: {}
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: 공개된 배포 파일과 체크섬 검증
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: 공개 게임과 배포 자산 확인
         run: |
-          set -euo pipefail
-          gh api repos/limeinstein/plus-ultra/actions/artifacts/17682637141/zip > pages.zip
-          echo '67a09f20f2e83fac819d71ed2be6f283fce320c0ddb44d6f2a5efb2bf9c2b526  pages.zip' | sha256sum -c -
-          mkdir site
-          unzip -p pages.zip artifact.tar | tar -xf - -C site
-          test "$(cat site/source.txt)" = "f6bf5d1ee5a554800fd7abf73e67ffa3e6dda08b f6bf5d1ee5a554800fd7abf73e67ffa3e6dda08b"
-          for f in index.html beta/index.html beta/center/index.html catalog.html beta/catalog.html; do test -s "site/$f"; done
-          test ! -e site/.git && test ! -e site/js
-          echo 'User-agent: *' > site/robots.txt
-          echo 'Disallow: /loop-good-hope/' >> site/robots.txt
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          python3 - <<'PY'
+          from urllib.request import urlopen
+          from urllib.parse import urljoin, quote
+          import json, re
+          root = 'https://limeinstein.github.io/plus-ultra/'
+          def read(url, n=6000000):
+              assert url.startswith((root,'https://raw.githubusercontent.com/limeinstein/plus-ultra-assets/'))
+              with urlopen(url, timeout=45) as r:
+                  assert r.status == 200 and r.url.startswith((root,'https://raw.githubusercontent.com/limeinstein/plus-ultra-assets/'))
+                  return r.read(n)
+          for page in ['','beta/','catalog.html','beta/catalog.html']:
+              url = root + page
+              html = read(url).decode()
+              assert 'Loop of Good Hope' in html
+              scripts = re.findall(r'<script src="([^"]+)"',html)
+              js = next(s for s in scripts if re.search(r'assets/(game|catalog)\.[0-9a-f]{8}\.js', s))
+              assert read(urljoin(url, js), 60).startswith(b'/* PU protected v1 */')
+              manifest = read(urljoin(url,next(s for s in scripts if 'images/manifest.js' in s))).decode()
+              base = re.search(r'G\.IMAGE_BASE = "([^"]+)";', manifest)[1]
+              assert base.startswith('https://raw.githubusercontent.com/limeinstein/plus-ultra-assets/')
+              files = json.JSONDecoder().raw_decode(manifest.split('G.IMAGE_FILES = ',1)[1])[0]
+              local = set(json.JSONDecoder().raw_decode(manifest.split('G.IMAGE_LOCAL = ',1)[1])[0])
+              for key in ('portraits/', 'discoveries/'):
+                  path = next(p for k,p in files.items() if k.startswith(key) and p not in local and p.endswith('.webp'))
+                  assert read(base + quote(path), 12)[8:12] == b'WEBP'
+              langs = json.JSONDecoder().raw_decode(html.split('window.PU_LANG_URLS=',1)[1])[0]
+              assert read(urljoin(url,langs['js/lang/en.js']),40).startswith(b'/* PU web v1 */')
+              print(page or 'stable', 'OK',len(files),len(langs),flush=True)
+          assert b'limeinstein/plus-ultra-assets/issues' in read(root+'beta/center/')
+          print('center OK')
+          PY
