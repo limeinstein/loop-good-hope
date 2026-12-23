@@ -1,4 +1,4 @@
-name: PLUS ULTRA 주소 안내 게시
+name: 전환 중 검증된 웹판을 이전 주소에도 임시 게시
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -18,42 +19,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: 이전 주소 안내 페이지 만들기
+      - name: 공개된 배포 파일과 체크섬 검증
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          base = 'https://limeinstein.github.io/plus-ultra/'
-          routes = {
-              'index.html': '',
-              'catalog.html': 'catalog.html',
-              'beta/index.html': 'beta/',
-              'beta/catalog.html': 'beta/catalog.html',
-              'beta/center/index.html': 'beta/center/',
-              'closed.html': 'beta/center/',
-              'beta/closed.html': 'beta/center/',
-              '404.html': '',
-          }
-          for name, suffix in routes.items():
-              target = base + suffix
-              page = Path('site') / name
-              page.parent.mkdir(parents=True, exist_ok=True)
-              page.write_text(f'''<!doctype html>
-          <html lang="ko">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <link rel="canonical" href="{target}">
-          <script>location.replace({json.dumps(target)} + location.search + location.hash);</script>
-          <noscript><meta http-equiv="refresh" content="0; url={target}"></noscript>
-          <title>Loop of Good Hope 주소 안내</title>
-          </head>
-          <body><main><h1>Loop of Good Hope 주소 안내</h1><p><a href="{target}">게임 사이트로 이동</a></p></main></body>
-          </html>
-          ''', encoding='utf-8')
-          Path('site/.nojekyll').touch()
-          PY
+          set -euo pipefail
+          gh api repos/limeinstein/plus-ultra/actions/artifacts/17682637141/zip > pages.zip
+          echo '67a09f20f2e83fac819d71ed2be6f283fce320c0ddb44d6f2a5efb2bf9c2b526  pages.zip' | sha256sum -c -
+          mkdir site
+          unzip -p pages.zip artifact.tar | tar -xf - -C site
+          test "$(cat site/source.txt)" = "f6bf5d1ee5a554800fd7abf73e67ffa3e6dda08b f6bf5d1ee5a554800fd7abf73e67ffa3e6dda08b"
+          for f in index.html beta/index.html beta/center/index.html catalog.html beta/catalog.html; do test -s "site/$f"; done
+          test ! -e site/.git && test ! -e site/js
+          echo 'User-agent: *' > site/robots.txt
+          echo 'Disallow: /loop-good-hope/' >> site/robots.txt
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
