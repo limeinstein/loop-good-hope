@@ -1,45 +1,69 @@
-name: 기존 웹 주소의 비로그인 접속 점검
+name: PLUS ULTRA 주소 안내 게시
+
 on:
   push:
     branches: [main]
-permissions: {}
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
-  verify:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - name: 공개 게임과 배포 자산 확인
+      - name: 이전 주소 안내 페이지 만들기
         run: |
           python3 - <<'PY'
-          from urllib.request import urlopen
-          from urllib.parse import urljoin, quote
-          import json, re
-          root = 'https://limeinstein.github.io/plus-ultra/'
-          def read(url, n=6000000):
-              assert url.startswith((root,'https://raw.githubusercontent.com/limeinstein/plus-ultra-assets/'))
-              with urlopen(url, timeout=45) as r:
-                  assert r.status == 200 and r.url.startswith((root,'https://raw.githubusercontent.com/limeinstein/plus-ultra-assets/'))
-                  return r.read(n)
-          for page in ['','beta/','catalog.html','beta/catalog.html']:
-              url = root + page
-              html = read(url).decode()
-              assert 'Loop of Good Hope' in html
-              scripts = re.findall(r'<script src="([^"]+)"',html)
-              js = next(s for s in scripts if re.search(r'assets/(game|catalog)\.[0-9a-f]{8}\.js', s))
-              assert read(urljoin(url, js), 60).startswith(b'/* PU protected v1 */')
-              manifest = read(urljoin(url,next(s for s in scripts if 'images/manifest.js' in s))).decode()
-              base = re.search(r'G\.IMAGE_BASE = "([^"]+)";', manifest)[1]
-              assert base.startswith('https://raw.githubusercontent.com/limeinstein/plus-ultra-assets/')
-              files = json.JSONDecoder().raw_decode(manifest.split('G.IMAGE_FILES = ',1)[1])[0]
-              local = set(json.JSONDecoder().raw_decode(manifest.split('G.IMAGE_LOCAL = ',1)[1])[0])
-              for key in ('portraits/', 'discoveries/'):
-                  path = next(p for k,p in files.items() if k.startswith(key) and p not in local and p.lower().endswith(('.webp','.jpg','.png','.gif','.jpeg')))
-                  header = read(base + quote(path), 12)
-                  assert header[8:12] == b'WEBP' or header.startswith((b'\xff\xd8', b'\x89PNG', b'GIF8'))
-                  print(key, 'OK', path.split('.')[-1], flush=True)
-              langs = json.JSONDecoder().raw_decode(html.split('window.PU_LANG_URLS=',1)[1])[0]
-              assert read(urljoin(url,langs['js/lang/en.js']),40).startswith(b'/* PU web v1 */')
-              print(page or 'stable', 'OK',len(files),len(langs),flush=True)
-          assert b'limeinstein/plus-ultra-assets/issues' in read(root+'beta/center/')
-          print('center OK')
+          import json
+          from pathlib import Path
+
+          base = 'https://limeinstein.github.io/plus-ultra/'
+          routes = {
+              'index.html': '',
+              'catalog.html': 'catalog.html',
+              'beta/index.html': 'beta/',
+              'beta/catalog.html': 'beta/catalog.html',
+              'beta/center/index.html': 'beta/center/',
+              'closed.html': 'beta/center/',
+              'beta/closed.html': 'beta/center/',
+              '404.html': '',
+          }
+          for name, suffix in routes.items():
+              target = base + suffix
+              page = Path('site') / name
+              page.parent.mkdir(parents=True, exist_ok=True)
+              page.write_text(f'''<!doctype html>
+          <html lang="ko">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <link rel="canonical" href="{target}">
+          <script>location.replace({json.dumps(target)} + location.search + location.hash);</script>
+          <noscript><meta http-equiv="refresh" content="0; url={target}"></noscript>
+          <title>Loop of Good Hope 주소 안내</title>
+          </head>
+          <body><main><h1>Loop of Good Hope 주소 안내</h1><p><a href="{target}">게임 사이트로 이동</a></p></main></body>
+          </html>
+          ''', encoding='utf-8')
+          Path('site/.nojekyll').touch()
           PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
